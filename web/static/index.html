@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ThyroScan</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%232f7dff'/%3E%3Cpath d='M16 11c-2-3.5-8-3-8 2.5 0 5 3.6 7.5 6.2 6.3.8-.6 1-1.9 1.8-2.8.8.9 1 2.2 1.8 2.8 2.6 1.2 6.2-1.3 6.2-6.3 0-5.5-6-6-8-2.5z' fill='%23fff'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/static/css/style.css" />
+  <script type="importmap">
+    { "imports": {
+        "three": "/static/vendor/three/three.module.js",
+        "three/addons/": "/static/vendor/three/addons/"
+    } }
+  </script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#2f7dff"/><path d="M16 11c-2-3.5-8-3-8 2.5 0 5 3.6 7.5 6.2 6.3.8-.6 1-1.9 1.8-2.8.8.9 1 2.2 1.8 2.8 2.6 1.2 6.2-1.3 6.2-6.3 0-5.5-6-6-8-2.5z" fill="#fff"/></svg>
+      ThyroScan
+    </div>
+    <div class="model-pill" id="modelSwitch"></div>
+    <div class="top-note">For education only · not a medical device</div>
+  </header>
+
+  <div class="layout">
+    <!-- left: who is the patient -->
+    <aside class="col col-left" aria-label="Patient">
+      <section class="card">
+        <div class="card-head"><h2>Sample patients</h2><span class="muted">Real test-set records</span></div>
+        <div class="cases" id="cases"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-head"><h2>Patient</h2></div>
+        <div class="fields">
+          <label class="fld"><span>Age</span>
+            <span class="input-wrap"><input id="age" type="number" min="1" max="100" value="45" /><em>years</em></span></label>
+          <div class="fld"><span id="sexLabel">Sex</span>
+            <div class="seg" id="sex" role="group" aria-labelledby="sexLabel">
+              <button data-v="F" aria-pressed="true">Female</button><button data-v="M" aria-pressed="false">Male</button><button data-v="" aria-pressed="false">Unknown</button>
+            </div>
+          </div>
+          <label class="fld"><span>Referral</span><select id="referral"></select></label>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head"><h2>History</h2><span class="muted">Tap to toggle</span></div>
+        <div class="tags" id="flags"></div>
+      </section>
+    </aside>
+
+    <!-- center: 3D -->
+    <main class="stage" id="viewer" aria-label="3D view of the neck">
+      <canvas id="scene"></canvas>
+      <div class="progress" id="progress"></div>
+
+      <div class="stage-title">
+        <span class="overline">Thyroid function</span>
+        <h1>Diagnosis Overview</h1>
+        <p id="patientLine">45 y · Female · not analyzed</p>
+      </div>
+
+      <div class="pills views" id="views" role="group" aria-label="Camera view">
+        <button data-view="front" aria-pressed="true">Front</button>
+        <button data-view="thyroid" aria-pressed="false">Thyroid</button>
+        <button data-view="pituitary" aria-pressed="false">Pituitary</button>
+      </div>
+
+      <svg class="anno-line" aria-hidden="true"><polyline id="annoPath" points="" /><circle id="annoDot" r="3.5" /></svg>
+      <div class="anno" id="annotation" aria-hidden="true">
+        <div class="anno-head"><b id="annoTitle">Thyroid</b><span class="chip" id="annoChip">Not analyzed</span></div>
+        <div class="anno-body" id="annoBody"><p>Pick a sample patient or enter lab values, then analyze.</p></div>
+      </div>
+
+      <div class="flow-key" id="flowKey" aria-hidden="true">
+        <div class="fk-head">Bloodstream <span>zoomed detail</span></div>
+        <div class="fk-row"><i class="fk-rbc"></i>Red blood cells<em>carry oxygen</em></div>
+        <div class="fk-row"><i class="fk-wbc"></i>White blood cells<em>immune cells</em></div>
+        <div class="fk-sep"></div>
+        <div class="fk-row" data-h="TSH"><i class="fk-dot" style="--c:#64d2ff"></i>TSH<em>pituitary → thyroid</em><b></b></div>
+        <div class="fk-row" data-h="TT4"><i class="fk-dot" style="--c:#f5c542"></i>T4<em>thyroid → blood</em><b></b></div>
+        <div class="fk-row" data-h="T3"><i class="fk-dot" style="--c:#b78cff"></i>T3<em>thyroid → blood</em><b></b></div>
+      </div>
+
+      <div class="stage-foot">
+        <div class="legend" aria-hidden="true">
+          <span><i style="background:var(--c-negative)"></i>Not hypothyroid</span>
+          <span><i style="background:var(--c-hypothyroid)"></i>Hypothyroid</span>
+          <a class="credit" href="https://creativecommons.org/licenses/by-sa/2.1/jp/deed.en" target="_blank" rel="noopener">Anatomy © DBCLS · CC BY-SA 2.1 JP</a>
+        </div>
+        <button class="btn-analyze" id="scanBtn">Analyze <kbd>↵</kbd></button>
+        <div class="zoom" role="group" aria-label="Zoom">
+          <button id="zoomIn" aria-label="Zoom in">+</button>
+          <button id="zoomOut" aria-label="Zoom out">−</button>
+          <button id="zoomReset" aria-label="Reset view">3D</button>
+        </div>
+      </div>
+    </main>
+
+    <!-- right: labs + result -->
+    <aside class="col col-right" aria-label="Lab results and result">
+      <div class="col-head">
+        <h2>Lab results</h2>
+        <div class="pills small"><button aria-pressed="true">Thyroid panel</button></div>
+      </div>
+      <div class="labs" id="hormones"></div>
+
+      <section class="card result" id="result" aria-live="polite">
+        <div class="card-head"><h2>Result</h2></div>
+        <p class="muted">No analysis yet. Pick a sample patient or edit the lab values, then press Analyze.</p>
+      </section>
+    </aside>
+  </div>
+
+  <script type="module" src="/static/js/app.js"></script>
+</body>
+</html>
