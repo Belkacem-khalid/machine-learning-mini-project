@@ -25,7 +25,7 @@ const scene = new XrayScene($("#scene"));
 // ---------------------------------------------------------------- helpers
 const logPos = (v, min, max) => (Math.log(v) - Math.log(min)) / (Math.log(max) - Math.log(min));
 const fromLogPos = (p, min, max) => Math.exp(Math.log(min) + p * (Math.log(max) - Math.log(min)));
-const fmt = (v) => String(parseFloat(v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v >= 1 ? v.toFixed(2) : v.toFixed(3)));
+const fmt = (v) => v == null ? "—" : String(parseFloat(v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v >= 1 ? v.toFixed(2) : v.toFixed(3)));
 const color = (cls) => `var(${CLASS_VAR[cls] || CLASS_VAR.idle})`;
 const el = (tag, attrs = {}, html = "") => Object.assign(document.createElement(tag), attrs, html ? { innerHTML: html } : {});
 const pct = (h, v) => Math.min(100, Math.max(0, logPos(Math.max(v, h.min), h.min, h.max) * 100));
@@ -65,7 +65,7 @@ function buildModelBadge() {
   const m = state.meta.models[0];
   state.model = m.id;
   $("#modelSwitch").title = m.detail;
-  $("#modelSwitch").innerHTML = `Model <b>${m.name}</b> · semi-supervised · F1 ${m.macro_f1.toFixed(3)}`;
+  $("#modelSwitch").innerHTML = `Model <b>${m.name}</b> · semi-supervised · F1 hypothyroid ${m.f1_hypo.toFixed(3)}`;
 }
 
 // ---------------------------------------------------------------- patient
@@ -189,6 +189,7 @@ function buildHormones() {
     card._neighbors = (list) => {
       card.querySelector(".nbs").innerHTML = list.map((n, i) => {
         const y = 22 + ((i * 37) % 56);  // spread vertically so dots don't overlap
+        if (n[h.key] == null) return "";   // this neighbor never had the test
         return `<i class="nb" style="left:${pct(h, Math.max(n[h.key], h.min))}%;top:${y}%;background:${color(n.label)}"></i>`;
       }).join("");
     };
@@ -274,7 +275,7 @@ function renderResult(r) {
     <div class="split-legend"><span>Hypothyroid ${hypo.toFixed(1)}%</span><span>Not hypothyroid ${neg.toFixed(1)}%</span></div>
     <div class="why">
       <h3>Why this result</h3>
-      <p>Label Spreading passes known labels through a graph of similar patients. The 10 closest training patients:</p>
+      <p>Self-training: a random forest learned from the labeled patients, then labeled the confident unlabeled ones itself and retrained. The 10 closest training patients:</p>
       <div class="nb-strip">${nb.map((n) => `<span style="--c:${color(n.label)}" title="${n.sex ?? "?"} ${n.age ?? ""} · TSH ${fmt(n.TSH)} · ${CLASS_LABEL[n.label]}"></span>`).join("")}</div>
       <table class="nb-table"><tr><th>Patient</th><th>TSH</th><th>TT4</th><th>FTI</th><th>Label</th></tr>
         ${nb.slice(0, 4).map((n) => `<tr><td><i style="background:${color(n.label)}"></i>${n.sex ?? "?"} ${n.age ?? ""}</td>
@@ -283,7 +284,7 @@ function renderResult(r) {
     </div>
     <div class="model-note">
       <p>${model.detail}.</p>
-      <p>Test set: macro-F1 ${model.macro_f1.toFixed(3)} · balanced accuracy ${model.balanced_accuracy.toFixed(3)}. Not a diagnosis.</p>
+      <p>Test set: hypothyroid F1 ${model.f1_hypo.toFixed(3)} (recall ${model.recall_hypo.toFixed(2)}, precision ${model.precision_hypo.toFixed(2)}) · balanced accuracy ${model.balanced_accuracy.toFixed(3)}. Not a diagnosis.</p>
     </div>`;
   $("#staleBtn").onclick = analyze;
   for (const card of $("#hormones").children) card._neighbors?.(nb);

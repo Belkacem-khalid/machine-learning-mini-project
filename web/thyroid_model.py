@@ -1,42 +1,42 @@
-"""Adapter for the team model in model/Untitled.ipynb (read-only, never edited).
+"""Adapter for the team's final model: model/hypothyroid_semi_supervised.ipynb (read-only, never edited).
 
-The notebook does not save a fitted model: its best model, Label Spreading with an RBF kernel,
-is transductive. To classify a new patient it rebuilds the graph from the training patients plus
-the new one and reads that patient's label off the propagated distribution (notebook cell 38).
-This module repeats the notebook's steps one for one, so the app gives the same answers:
+The notebook compares graph methods (Label Propagation / Label Spreading) and self-training, and
+picks on validation folds: **Self-Training Random Forest (threshold 0.9, min_samples_leaf 1), 30 % of
+the training labels**. That fitted model is saved in model/best_semi_supervised_model.joblib under
+the key "model". (The file also holds "model_alias_m", a leftover from the notebook's robustness
+check that was trained on a different split; it is not used.)
 
-  cells 0-16  load hypothyroid.csv, "?" -> NaN, drop TBG columns, drop duplicates,
-              numeric columns to numbers, age > 100 -> NaN, fill numeric NaN with the median
-  cell 17     drop duplicates again, X / y (N -> 0, P -> 1), RobustScaler + one-hot,
-              80/20 stratified split (random_state=42), preprocessor fitted on the training part
-  cell 30     base gamma = 1 / median squared distance of 500 sampled rows (rng 42)
-  cells 34-36 best model: Label Spreading, RBF, gamma = 10 x base, alpha 0.2,
-              20 % of training labels revealed with seed 2024
-  cell 38     predict_new_patient()
-  cell 40     nearest training patients, used here as the explanation
+The joblib does not contain the preprocessor, so this module rebuilds it exactly as the notebook does:
 
-HIDDEN STEP: the notebook's printed outputs (3709 rows, gamma 0.0712..., macro-F1 0.9532) only come
-out if missing `sex` values are filled with the most common value before the second drop_duplicates.
-No saved cell does that, so it was run in the kernel and later deleted; run top to bottom, the notebook
-keeps 3711 rows and scores 0.9448. We fill `sex` here so the app matches the reported results.
+  section 1  load hypothyroid.csv, "?" -> NaN, numeric columns to numbers, drop duplicates,
+             drop TBG columns, age > 100 -> NaN  (3711 rows, missing values left for the imputers)
+  section 3  X / y (P -> 0, N -> 1), 80/20 stratified split (random_state=42);
+             numeric: median impute + RobustScaler; TSH: median impute + log1p + RobustScaler;
+             categorical: most-frequent impute + OneHotEncoder(drop="if_binary"); fitted on X_train
+  section 8  the test-set report of the saved model is reproduced exactly (N: precision 0.88,
+             recall 0.97, F1 0.92), which confirms the rebuilt preprocessor matches.
+  section 9  nearest training patients, used here as the explanation
 
-Class meaning, checked against the data: N patients have median TSH 12 and TT4 76.5 (hypothyroid),
-P patients have median TSH 1.2 and TT4 105 (no hypothyroidism). So N = hypothyroid, P = negative.
+Class meaning: N = hypothyroid (median TSH 12), P = not hypothyroid. Requires scikit-learn 1.9.1,
+the version the model was saved with.
 """
+import warnings
 from pathlib import Path
 
+import joblib
 import numpy as np
 import pandas as pd
-from scipy.sparse import issparse, vstack
 from sklearn.compose import ColumnTransformer
 from sklearn.impute import SimpleImputer
-from sklearn.metrics import pairwise_distances
+from sklearn.metrics import (accuracy_score, balanced_accuracy_score, f1_score, pairwise_distances,
+                             precision_score, recall_score)
 from sklearn.model_selection import train_test_split
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OneHotEncoder, RobustScaler
-from sklearn.semi_supervised import LabelSpreading
+from sklearn.preprocessing import FunctionTransformer, OneHotEncoder, RobustScaler
 
-CSV = Path(__file__).resolve().parents[1] / "model" / "hypothyroid.csv"
+MODEL_DIR = Path(__file__).resolve().parents[1] / "model"
+CSV = MODEL_DIR / "hypothyroid.csv"
+MODEL_FILE = MODEL_DIR / "best_semi_supervised_model.joblib"
 
 NUMERIC = ["age", "TSH", "T3", "TT4", "T4U", "FTI"]
 HORMONES = ["TSH", "T3", "TT4", "T4U", "FTI"]
@@ -44,111 +44,89 @@ FLAGS = ["on thyroxine", "query on thyroxine", "on antithyroid medication", "sic
          "thyroid surgery", "I131 treatment", "query hypothyroid", "query hyperthyroid", "lithium",
          "goitre", "tumor", "hypopituitary", "psych"]
 REFERRAL = ["other", "SVI", "SVHC", "STMW", "SVHD"]
-LABEL_NAME = {0: "hypothyroid", 1: "negative"}  # 0 = N, 1 = P in the notebook
+HYPO = 1                                          # notebook: y = binaryClass.map({"P": 0, "N": 1})
+LABEL_NAME = {0: "negative", 1: "hypothyroid"}
+LABELED_PERCENTAGE = 30
 
-# Cell 35 lists the best settings; the notebook found them with the experiments in cells 22-34.
-LABELED_PERCENTAGE = 20
-RANDOM_SEED = 2024
-GAMMA_FACTOR = 10  # the best run used base_gamma * 10 (0.712...)
-ALPHA, MAX_ITER, TOL = 0.2, 1000, 1e-4
+# a rare category seen only at prediction time is encoded as zeros, as in the notebook
+warnings.filterwarnings("ignore", message="Found unknown categories")
 
 
 def _load() -> pd.DataFrame:
-    df = pd.read_csv(CSV)                                    # cell 0
-    df = df.replace("?", np.nan)                             # cell 1 / 12
-    df = df.drop(columns=["TBG", "TBG measured"])            # cell 10
-    df = df.drop_duplicates()                                # cell 11
-    for c in NUMERIC:                                        # cell 13
+    df = pd.read_csv(CSV)
+    with warnings.catch_warnings():                  # pandas downcasting notice, harmless here
+        warnings.simplefilter("ignore", FutureWarning)
+        df = df.replace("?", np.nan)
+    for c in NUMERIC:
         df[c] = pd.to_numeric(df[c], errors="coerce")
-    df.loc[df["age"] > 100, "age"] = np.nan                  # cell 15
-    for c in NUMERIC:                                        # cell 16
-        df[c] = df[c].fillna(df[c].median())
-    df["sex"] = df["sex"].fillna(df["sex"].mode()[0])        # see HIDDEN STEP note above
-    df = df.drop_duplicates()                                # cell 17
-    df.loc[df["age"] > 120, "age"] = np.nan
-    return df
+    df = df.drop_duplicates()
+    df = df.drop(columns=["TBG", "TBG measured"])
+    df.loc[df["age"] > 100, "age"] = np.nan
+    return df.reset_index(drop=True)
+
+
+def _preprocessor(X: pd.DataFrame) -> ColumnTransformer:
+    all_num = X.select_dtypes(include="number").columns.tolist()
+    cat_cols = X.select_dtypes(exclude="number").columns.tolist()
+    num_cols = [c for c in all_num if c != "TSH"]
+    log_tf = FunctionTransformer(np.log1p, feature_names_out="one-to-one")
+    return ColumnTransformer([
+        ("num", Pipeline([("imp", SimpleImputer(strategy="median")), ("sc", RobustScaler())]), num_cols),
+        ("tsh", Pipeline([("imp", SimpleImputer(strategy="median")), ("log", log_tf), ("sc", RobustScaler())]), ["TSH"]),
+        ("cat", Pipeline([("imp", SimpleImputer(strategy="most_frequent")),
+                          ("enc", OneHotEncoder(drop="if_binary", handle_unknown="ignore"))]), cat_cols),
+    ], sparse_threshold=0)
 
 
 class ThyroidModel:
     def __init__(self):
         df = _load()
         self.X = df.drop(columns=["binaryClass"])
-        y = df["binaryClass"].map({"N": 0, "P": 1})
+        y = df["binaryClass"].map({"P": 0, "N": 1})
         self.columns = list(self.X.columns)
-        cats = [c for c in self.columns if c not in NUMERIC]
-        self.preprocessor = ColumnTransformer([
-            ("numerical", Pipeline([("imputer", SimpleImputer(strategy="median")),
-                                    ("scaler", RobustScaler())]), NUMERIC),
-            ("categorical", Pipeline([("imputer", SimpleImputer(strategy="most_frequent")),
-                                      ("encoder", OneHotEncoder(handle_unknown="ignore"))]), cats),
-        ])
         self.X_train, self.X_test, y_train, y_test = train_test_split(
-            self.X, y, test_size=0.2, stratify=y, random_state=42)
+            self.X, y, test_size=0.20, stratify=y, random_state=42)
+        self.y_train, self.y_test = y_train.to_numpy(), y_test.to_numpy()
+        self.preprocessor = _preprocessor(self.X)
         self.Xp_train = self.preprocessor.fit_transform(self.X_train)
         self.Xp_test = self.preprocessor.transform(self.X_test)
-        self.y_train = np.asarray(y_train)
-        self.y_test = np.asarray(y_test)
-        self.gamma = self._base_gamma() * GAMMA_FACTOR
-        self.y_semi = self._reveal_labels()
 
-    # cell 30
-    def _base_gamma(self) -> float:
-        X_all = (vstack if issparse(self.Xp_train) else np.vstack)([self.Xp_train, self.Xp_test])
-        rng = np.random.default_rng(42)
-        idx = rng.choice(X_all.shape[0], size=min(500, X_all.shape[0]), replace=False)
-        d = pairwise_distances(X_all[idx], metric="sqeuclidean")
-        upper = d[np.triu_indices_from(d, k=1)]
-        return float(1 / np.median(upper[upper > 0]))
+        self.model = joblib.load(MODEL_FILE)["model"]
+        if self.model.n_features_in_ != self.Xp_train.shape[1]:
+            raise RuntimeError(f"model expects {self.model.n_features_in_} features, "
+                               f"preprocessor gives {self.Xp_train.shape[1]}")
+        # how many training labels the self-training loop started from (labeled_iter_ == 0)
+        self.n_labeled = int((self.model.labeled_iter_ == 0).sum())
+        self.n_pseudo = int((self.model.labeled_iter_ > 0).sum())
 
-    # cell 38, first half: which training labels the model is allowed to see
-    def _reveal_labels(self) -> np.ndarray:
-        rng = np.random.default_rng(RANDOM_SEED)
-        y_semi = np.full(len(self.y_train), -1)
-        for label in np.unique(self.y_train):
-            idx = np.where(self.y_train == label)[0]
-            n = max(1, int(round(LABELED_PERCENTAGE / 100 * len(idx))))
-            y_semi[rng.choice(idx, size=n, replace=False)] = label
-        return y_semi
-
-    @property
-    def n_labeled(self) -> int:
-        return int((self.y_semi != -1).sum())
-
-    def _spread(self, Xp_new):
-        X_graph = (vstack if issparse(self.Xp_train) else np.vstack)([self.Xp_train, Xp_new])
-        y_graph = np.concatenate([self.y_semi, np.full(Xp_new.shape[0], -1)])
-        model = LabelSpreading(kernel="rbf", gamma=self.gamma, alpha=ALPHA, max_iter=MAX_ITER, tol=TOL)
-        model.fit(X_graph, y_graph)
-        return model
-
-    # cell 38, second half
     def predict(self, patient: dict) -> dict:
         """patient: raw values keyed by the CSV column names ("t"/"f" flags, NaN when unknown)."""
         row = pd.DataFrame([patient], columns=self.columns)
         Xp = self.preprocessor.transform(row)
-        model = self._spread(Xp)
-        dist = model.label_distributions_[-1]
-        probs = {LABEL_NAME[int(c)]: float(p) for c, p in zip(model.classes_, dist)}
-        pred = LABEL_NAME[int(model.transduction_[-1])]
+        proba = self.model.predict_proba(Xp)[0]
+        probs = {LABEL_NAME[int(c)]: float(p) for c, p in zip(self.model.classes_, proba)}
+        pred = LABEL_NAME[int(self.model.classes_[proba.argmax()])]
         return {"prediction": pred, "probabilities": probs, "neighbors": self.neighbors(Xp)}
 
-    # cell 40
     def neighbors(self, Xp, k: int = 10) -> list[dict]:
-        d = pairwise_distances(Xp, self.Xp_train, metric="euclidean").ravel()
+        """The k nearest training patients in the preprocessed space (notebook section 9)."""
+        d = pairwise_distances(Xp, self.Xp_train).ravel()
         out = []
         for i in np.argsort(d)[:k]:
             r = self.X_train.iloc[i]
             out.append({"distance": float(d[i]), "label": LABEL_NAME[int(self.y_train[i])],
-                        "age": None if pd.isna(r.age) else int(r.age), "sex": r.sex if isinstance(r.sex, str) else None,
-                        **{h: float(r[h]) for h in HORMONES}})
+                        "age": None if pd.isna(r.age) else int(r.age),
+                        "sex": r.sex if isinstance(r.sex, str) else None,
+                        **{h: None if pd.isna(r[h]) else float(r[h]) for h in HORMONES}})
         return out
 
     def test_scores(self) -> dict:
-        """Transductive test score exactly as in cells 31-34 (test rows unlabeled in the graph)."""
-        from sklearn.metrics import accuracy_score, balanced_accuracy_score, f1_score
-        m = self._spread(self.Xp_test)
-        pred = m.transduction_[-len(self.y_test):]
-        return {"accuracy": accuracy_score(self.y_test, pred),
-                "balanced_accuracy": balanced_accuracy_score(self.y_test, pred),
-                "macro_f1": f1_score(self.y_test, pred, average="macro"),
+        pred = self.model.predict(self.Xp_test)
+        y = self.y_test
+        return {"accuracy": accuracy_score(y, pred),
+                "balanced_accuracy": balanced_accuracy_score(y, pred),
+                "macro_f1": f1_score(y, pred, average="macro"),
+                "f1_hypo": f1_score(y, pred, pos_label=HYPO),
+                "recall_hypo": recall_score(y, pred, pos_label=HYPO),
+                "precision_hypo": precision_score(y, pred, pos_label=HYPO),
                 "pred": pred}

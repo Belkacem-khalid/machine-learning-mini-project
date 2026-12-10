@@ -1,7 +1,8 @@
-"""ThyroScan web API: serves the team model (model/Untitled.ipynb) to the Three.js front end.
+"""ThyroScan web API: serves the team's final model to the Three.js front end.
 
-The model is Label Spreading with an RBF kernel (semi-supervised, 20 % of labels). It is rebuilt
-from the notebook's own data and settings by web/thyroid_model.py. The notebook is not modified.
+Model: Self-Training Random Forest (semi-supervised, 30 % of training labels), selected and saved by
+model/hypothyroid_semi_supervised.ipynb into model/best_semi_supervised_model.joblib.
+web/thyroid_model.py loads it and rebuilds the notebook's preprocessor. The notebook is not modified.
 
 Run from the project root:
     python -m uvicorn web.server:app --port 8000
@@ -18,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from pathlib import Path
 
-from web.thyroid_model import FLAGS, HORMONES, REFERRAL, ThyroidModel
+from web.thyroid_model import FLAGS, HORMONES, HYPO, LABELED_PERCENTAGE, REFERRAL, ThyroidModel
 
 STATIC = Path(__file__).resolve().parent / "static"
 CLASSES = ["negative", "hypothyroid"]
@@ -26,11 +27,14 @@ CLASSES = ["negative", "hypothyroid"]
 MODEL = ThyroidModel()
 SCORES = MODEL.test_scores()
 MODEL_INFO = {
-    "id": "label_spreading", "name": "Label Spreading",
-    "detail": f"Semi-supervised graph model (RBF kernel, gamma {MODEL.gamma:.3f}): "
-              f"{MODEL.n_labeled} of {len(MODEL.y_train):,} training patients labeled ({MODEL.n_labeled / len(MODEL.y_train):.0%})",
+    "id": "self_training_rf", "name": "Self-Training RF",
+    "detail": f"Self-training random forest (200 trees, confidence threshold 0.9): started from "
+              f"{MODEL.n_labeled} of {len(MODEL.y_train):,} labeled training patients ({LABELED_PERCENTAGE}%), "
+              f"then labeled {MODEL.n_pseudo:,} more itself",
     "macro_f1": float(SCORES["macro_f1"]), "balanced_accuracy": float(SCORES["balanced_accuracy"]),
     "accuracy": float(SCORES["accuracy"]), "gold_labels": MODEL.n_labeled,
+    "f1_hypo": float(SCORES["f1_hypo"]), "recall_hypo": float(SCORES["recall_hypo"]),
+    "precision_hypo": float(SCORES["precision_hypo"]),
 }
 
 # clinical reference ranges in the dataset's units
@@ -69,11 +73,11 @@ def _examples() -> list[dict]:
     ok = measured & (pred == y)
     normal = X.TSH.between(*REF_RANGES["TSH"]) & X.FTI.between(*REF_RANGES["FTI"])
     picks = [
-        ("Routine check", ok & (y == 1) & normal & (X["on thyroxine"] == "f"), "first"),
-        ("Severe hypothyroid", ok & (y == 0), "max_tsh"),
-        ("Mild hypothyroid", ok & (y == 0) & X.TSH.between(8, 20), "first"),
-        ("On thyroxine, controlled", ok & (y == 1) & (X["on thyroxine"] == "t") & normal, "first"),
-        ("Raised TSH, still negative", ok & (y == 1) & X.TSH.between(5, 12), "first"),
+        ("Routine check", ok & (y != HYPO) & normal & (X["on thyroxine"] == "f"), "first"),
+        ("Severe hypothyroid", ok & (y == HYPO), "max_tsh"),
+        ("Mild hypothyroid", ok & (y == HYPO) & X.TSH.between(8, 20), "first"),
+        ("On thyroxine, controlled", ok & (y != HYPO) & (X["on thyroxine"] == "t") & normal, "first"),
+        ("Raised TSH, still negative", ok & (y != HYPO) & X.TSH.between(5, 12), "first"),
     ]
     out = []
     for story, mask, how in picks:
@@ -81,7 +85,7 @@ def _examples() -> list[dict]:
         if rows.empty:
             continue
         r = rows.loc[rows.TSH.idxmax()] if how == "max_tsh" else rows.iloc[0]
-        truth = "hypothyroid" if y[r.name] == 0 else "negative"
+        truth = "hypothyroid" if y[r.name] == HYPO else "negative"
         out.append({"id": f"case-{len(out) + 1}", "label": f"Case {len(out) + 1:02d}", "story": story,
                     "truth": truth, "patient": _to_api(r)})
     return out

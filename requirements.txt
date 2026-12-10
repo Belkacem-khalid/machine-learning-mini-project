@@ -1,12 +1,11 @@
 numpy
 pandas
-scikit-learn==1.5.2
+scikit-learn==1.9.1   # must match model/best_semi_supervised_model.joblib
 matplotlib
 seaborn
 joblib
 nbformat
 jupyter
-streamlit
 fastapi
 uvicorn
 scipy
