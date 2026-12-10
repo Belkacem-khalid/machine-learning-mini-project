@@ -3,18 +3,13 @@
 The notebook compares graph methods (Label Propagation / Label Spreading) and self-training, and
 picks on validation folds: **Self-Training Random Forest (threshold 0.9, min_samples_leaf 1), 30 % of
 the training labels**. That fitted model is saved in model/best_semi_supervised_model.joblib under
-the key "model". (The file also holds "model_alias_m", a leftover from the notebook's robustness
-check that was trained on a different split; it is not used.)
-
-The joblib does not contain the preprocessor, so this module rebuilds it exactly as the notebook does:
+the key "model", together with the fitted preprocessor ("preprocessor") and the column list.
+The app uses both as saved. It still rebuilds the notebook's cleaning and 80/20 split
+(random_state=42) to report test scores and to find similar training patients:
 
   section 1  load hypothyroid.csv, "?" -> NaN, numeric columns to numbers, drop duplicates,
-             drop TBG columns, age > 100 -> NaN  (3711 rows, missing values left for the imputers)
-  section 3  X / y (P -> 0, N -> 1), 80/20 stratified split (random_state=42);
-             numeric: median impute + RobustScaler; TSH: median impute + log1p + RobustScaler;
-             categorical: most-frequent impute + OneHotEncoder(drop="if_binary"); fitted on X_train
-  section 8  the test-set report of the saved model is reproduced exactly (N: precision 0.88,
-             recall 0.97, F1 0.92), which confirms the rebuilt preprocessor matches.
+             drop TBG columns, age > 100 -> NaN  (3711 rows)
+  section 3  X / y (P -> 0, N -> 1), 80/20 stratified split (random_state=42)
   section 9  nearest training patients, used here as the explanation
 
 Class meaning: N = hypothyroid (median TSH 12), P = not hypothyroid. Requires scikit-learn 1.9.1,
@@ -26,13 +21,9 @@ from pathlib import Path
 import joblib
 import numpy as np
 import pandas as pd
-from sklearn.compose import ColumnTransformer
-from sklearn.impute import SimpleImputer
 from sklearn.metrics import (accuracy_score, balanced_accuracy_score, f1_score, pairwise_distances,
                              precision_score, recall_score)
 from sklearn.model_selection import train_test_split
-from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import FunctionTransformer, OneHotEncoder, RobustScaler
 
 MODEL_DIR = Path(__file__).resolve().parents[1] / "model"
 CSV = MODEL_DIR / "hypothyroid.csv"
@@ -65,19 +56,6 @@ def _load() -> pd.DataFrame:
     return df.reset_index(drop=True)
 
 
-def _preprocessor(X: pd.DataFrame) -> ColumnTransformer:
-    all_num = X.select_dtypes(include="number").columns.tolist()
-    cat_cols = X.select_dtypes(exclude="number").columns.tolist()
-    num_cols = [c for c in all_num if c != "TSH"]
-    log_tf = FunctionTransformer(np.log1p, feature_names_out="one-to-one")
-    return ColumnTransformer([
-        ("num", Pipeline([("imp", SimpleImputer(strategy="median")), ("sc", RobustScaler())]), num_cols),
-        ("tsh", Pipeline([("imp", SimpleImputer(strategy="median")), ("log", log_tf), ("sc", RobustScaler())]), ["TSH"]),
-        ("cat", Pipeline([("imp", SimpleImputer(strategy="most_frequent")),
-                          ("enc", OneHotEncoder(drop="if_binary", handle_unknown="ignore"))]), cat_cols),
-    ], sparse_threshold=0)
-
-
 class ThyroidModel:
     def __init__(self):
         df = _load()
@@ -87,11 +65,14 @@ class ThyroidModel:
         self.X_train, self.X_test, y_train, y_test = train_test_split(
             self.X, y, test_size=0.20, stratify=y, random_state=42)
         self.y_train, self.y_test = y_train.to_numpy(), y_test.to_numpy()
-        self.preprocessor = _preprocessor(self.X)
-        self.Xp_train = self.preprocessor.fit_transform(self.X_train)
+        bundle = joblib.load(MODEL_FILE)
+        if bundle["columns"] != self.columns:
+            raise RuntimeError("model columns do not match hypothyroid.csv")
+        self.preprocessor = bundle["preprocessor"]      # fitted in the notebook on X_train
+        self.model = bundle["model"]
+        self.config = bundle.get("config", "Self-Training RF")
+        self.Xp_train = self.preprocessor.transform(self.X_train)
         self.Xp_test = self.preprocessor.transform(self.X_test)
-
-        self.model = joblib.load(MODEL_FILE)["model"]
         if self.model.n_features_in_ != self.Xp_train.shape[1]:
             raise RuntimeError(f"model expects {self.model.n_features_in_} features, "
                                f"preprocessor gives {self.Xp_train.shape[1]}")

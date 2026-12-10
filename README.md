@@ -13,7 +13,7 @@ model/hypothyroid_semi_supervised.ipynb   final team notebook: experiments, sele
 model/best_semi_supervised_model.joblib   the selected model saved by that notebook (used by the app)
 model/hypothyroid.csv                     the data
 model/Untitled.ipynb                      earlier version of the notebook (Label Spreading), kept for reference
-web/thyroid_model.py      loads the saved model and rebuilds the notebook's preprocessor (no edits to the notebook)
+web/thyroid_model.py      loads the saved model + preprocessor bundle (no edits to the notebook)
 web/server.py             FastAPI model server
 web/static/               3D X-ray front end (Three.js, vendored, works offline)
 web/static/models/neck.glb real head/neck anatomy (BodyParts3D, CC BY-SA 2.1 JP)
@@ -27,24 +27,21 @@ class-mass normalisation) and self-training (logistic regression and random fore
 labeled data, 5 label-draw seeds and 3 validation folds. A labeled-only random forest is kept as a
 control but can never be selected. The winner on validation (F1 of the hypothyroid class):
 **Self-Training Random Forest (threshold 0.9, min_samples_leaf 1), 30 % of training labels**.
-It starts from 890 labeled training patients and labels 1,880 more itself.
+It starts from 890 labeled training patients and labels 1,875 more itself.
 
 | Test set (743 patients, 58 hypothyroid) | Score |
 |---|---|
-| F1, hypothyroid | 0.918 |
-| Recall, hypothyroid | 0.966 (56 of 58 found) |
-| Precision, hypothyroid | 0.875 |
-| Balanced accuracy | 0.977 |
-| Macro-F1 | 0.955 |
+| F1, hypothyroid | 0.966 |
+| Recall, hypothyroid | 0.983 (57 of 58 found) |
+| Precision, hypothyroid | 0.950 |
+| Balanced accuracy | 0.989 |
+| Macro-F1 | 0.982 |
 
 Over 5 other train/test splits the notebook reports hypothyroid F1 0.950 ± 0.018.
 
-The saved `.joblib` holds the fitted model but not its preprocessor, so `web/thyroid_model.py`
-rebuilds the preprocessor from the notebook's own steps (same cleaning, same 80/20 split with
-`random_state=42`, TSH log-transformed). It reproduces the notebook's test report exactly, which
-confirms the match. The file also contains `model_alias_m`, a model left over from the robustness
-check (trained on another split); the app does not use it. For each patient the app also shows the
-10 nearest training patients as the explanation, as in section 9 of the notebook.
+The saved `.joblib` is the bundle written by the notebook's export cell: the fitted preprocessor
+(median imputation, log1p on TSH, RobustScaler, one-hot encoding), the model and the column list.
+For each patient the app also shows the 10 nearest training patients as the explanation, as in section 9 of the notebook.
 
 ## Run it
 
